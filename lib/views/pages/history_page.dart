@@ -1,144 +1,165 @@
 import 'package:flutter/material.dart';
+import '../../core/theme/app_theme.dart';
+import '../../core/utils/formatters.dart';
+import '../../models/history_model.dart';
 import '../../services/api_service.dart';
-import '../../models/tabungan_model.dart';
-import 'package:intl/intl.dart';
+import '../widgets/state_views.dart';
 
-class HistoryDetailPage extends StatefulWidget {
-  final Map<String, int> saldoLokasi;
-  const HistoryDetailPage({super.key, required this.saldoLokasi});
+class HistoryPage extends StatefulWidget {
+  const HistoryPage({super.key});
 
   @override
-  State<HistoryDetailPage> createState() => _HistoryDetailPageState();
+  State<HistoryPage> createState() => _HistoryPageState();
 }
 
-class _HistoryDetailPageState extends State<HistoryDetailPage> {
+class _HistoryPageState extends State<HistoryPage> {
   final ApiService _api = ApiService();
-  String _selectedFilter = 'Semua';
-  String _searchQuery = '';
-  final TextEditingController _searchController = TextEditingController();
+
+  bool _isLoading = true;
+  String? _error;
+  List<HistoryModel> _histories = [];
 
   @override
-  void dispose() {
-    _searchController.dispose();
-    super.dispose();
+  void initState() {
+    super.initState();
+    _loadData();
+  }
+
+  Future<void> _loadData() async {
+    setState(() {
+      _isLoading = true;
+      _error = null;
+    });
+    try {
+      final list = await _api.getHistories();
+      if (!mounted) return;
+      setState(() {
+        _histories = list;
+        _isLoading = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _error = e.toString().replaceFirst('Exception: ', '');
+        _isLoading = false;
+      });
+    }
   }
 
   @override
   Widget build(BuildContext context) {
-    final formatter = NumberFormat.decimalPattern('id');
+    final c = AppColors.of(context);
 
-    return Scaffold(
-      backgroundColor: const Color(0xFFF8F9FD),
-      appBar: AppBar(
-        title: const Text("Riwayat Lengkap", style: TextStyle(fontWeight: FontWeight.bold)),
-        backgroundColor: Colors.white,
-        foregroundColor: const Color(0xFF4361EE),
-        elevation: 0,
-      ),
-      body: Column(
-        children: [
-          // Header Pencarian & Filter
-          Container(
-            color: Colors.white,
-            padding: const EdgeInsets.all(16),
-            child: Column(
-              children: [
-                TextField(
-                  controller: _searchController,
-                  onChanged: (val) => setState(() => _searchQuery = val),
-                  decoration: InputDecoration(
-                    hintText: "Cari keterangan...",
-                    prefixIcon: const Icon(Icons.search),
-                    filled: true,
-                    fillColor: Colors.grey[100],
-                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide.none),
-                  ),
-                ),
-                const SizedBox(height: 12),
-                SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  child: Row(
-                    children: ['Semua', 'Dompet', 'Celengan', 'GoPay'].map((filter) {
-                      bool isSelected = _selectedFilter == filter;
-                      return Padding(
-                        padding: const EdgeInsets.only(right: 8),
-                        child: FilterChip(
-                          selected: isSelected,
-                          label: Text(filter),
-                          onSelected: (val) => setState(() => _selectedFilter = filter),
-                          selectedColor: const Color(0xFF4361EE).withValues(alpha: 0.2),
-                          checkmarkColor: const Color(0xFF4361EE),
+    if (_isLoading) {
+      return const AppLoadingView(message: 'Memuat riwayat saldo...');
+    }
+    if (_error != null) {
+      return AppErrorView(message: _error!, onRetry: _loadData);
+    }
+    if (_histories.isEmpty) {
+      return RefreshIndicator(
+        onRefresh: _loadData,
+        child: ListView(
+          children: const [
+            SizedBox(height: 80),
+            AppEmptyView(
+              icon: Icons.history_outlined,
+              title: 'Riwayat Masih Kosong',
+              description:
+                  'Setiap transaksi simpan, ambil, transfer, atau pembelian akan tercatat otomatis beserta perubahan saldonya.',
+            ),
+          ],
+        ),
+      );
+    }
+
+    return RefreshIndicator(
+      onRefresh: _loadData,
+      child: ListView.separated(
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
+        itemCount: _histories.length,
+        separatorBuilder: (_, _) => const SizedBox(height: 10),
+        itemBuilder: (_, idx) {
+          final h = _histories[idx];
+          final isSimpan = h.aksi == 'simpan';
+          final tone = isSimpan ? c.income : c.expense;
+          final soft = isSimpan ? c.incomeSoft : c.expenseSoft;
+
+          return Card(
+            child: Padding(
+              padding: const EdgeInsets.all(14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 3,
                         ),
-                      );
-                    }).toList(),
+                        decoration: BoxDecoration(
+                          color: soft,
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: Text(
+                          '${h.aksi.toUpperCase()} · ${h.lokasi}',
+                          style: TextStyle(
+                            color: tone,
+                            fontSize: 11,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                      Text(
+                        AppFormatters.shortDate(h.createdAt),
+                        style: TextStyle(color: c.textSecondary, fontSize: 11),
+                      ),
+                    ],
                   ),
-                ),
-              ],
+                  const SizedBox(height: 8),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Expanded(
+                        child: Text(
+                          h.keterangan,
+                          style: TextStyle(
+                            fontWeight: FontWeight.w700,
+                            fontSize: 14,
+                            color: c.textPrimary,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Text(
+                        '${isSimpan ? '+' : '-'}${AppFormatters.rupiah(h.jumlah)}',
+                        style: TextStyle(
+                          color: tone,
+                          fontWeight: FontWeight.w800,
+                          fontSize: 15,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Divider(color: c.border),
+                  const SizedBox(height: 6),
+                  Text(
+                    'Saldo: ${AppFormatters.rupiah(h.saldoSebelum)}  ->  ${AppFormatters.rupiah(h.saldoSesudah)}',
+                    style: TextStyle(
+                      color: c.textSecondary,
+                      fontSize: 12,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
+                  ),
+                ],
+              ),
             ),
-          ),
-
-          // Daftar Transaksi
-          Expanded(
-            child: FutureBuilder<TabunganResponse>(
-              future: _api.getTabunganData(),
-              builder: (context, snapshot) {
-                if (snapshot.connectionState == ConnectionState.waiting) {
-                  return const Center(child: CircularProgressIndicator());
-                }
-
-                if (snapshot.hasError || !snapshot.hasData) {
-                  return const Center(child: Text("Gagal memuat riwayat"));
-                }
-
-                final allData = snapshot.data!.transaksi;
-                final filtered = allData.where((t) {
-                  final matchLokasi = _selectedFilter == 'Semua' || t.lokasi.toLowerCase() == _selectedFilter.toLowerCase();
-                  final matchSearch = t.keterangan.toLowerCase().contains(_searchQuery.toLowerCase());
-                  return matchLokasi && matchSearch;
-                }).toList();
-
-                if (filtered.isEmpty) {
-                  return const Center(child: Text("Tidak ada transaksi ditemukan"));
-                }
-
-                return ListView.builder(
-                  padding: const EdgeInsets.all(16),
-                  itemCount: filtered.length,
-                  itemBuilder: (context, index) {
-                    final item = filtered[index];
-                    return _buildHistoryItem(item, formatter);
-                  },
-                );
-              },
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildHistoryItem(Tabungan item, NumberFormat formatter) {
-    return Container(
-      margin: const EdgeInsets.only(bottom: 12),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(16),
-        boxShadow: [BoxShadow(color: Colors.black.withValues(alpha: 0.03), blurRadius: 10, offset: const Offset(0, 4))],
-      ),
-      child: ListTile(
-        leading: Icon(
-          item.type == 'simpan' ? Icons.add_circle : Icons.remove_circle,
-          color: item.type == 'simpan' ? Colors.green : Colors.red,
-        ),
-        title: Text(item.keterangan.isEmpty ? "Tanpa Keterangan" : item.keterangan, style: const TextStyle(fontWeight: FontWeight.bold)),
-        subtitle: Text("${item.lokasi.toUpperCase()} • ${DateFormat('dd MMM yyyy, HH:mm').format(item.createdAt)}"),
-        trailing: Text(
-          "${item.type == 'simpan' ? '+' : '-'} Rp ${formatter.format(item.jumlah)}",
-          style: TextStyle(
-            fontWeight: FontWeight.bold,
-            color: item.type == 'simpan' ? Colors.green[700] : Colors.red[700],
-          ),
-        ),
+          );
+        },
       ),
     );
   }
