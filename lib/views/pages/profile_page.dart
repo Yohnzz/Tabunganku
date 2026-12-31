@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:provider/provider.dart';
 import '../../core/theme/app_theme.dart';
 import '../../pages/auth/login_page.dart';
 import '../../providers/auth_provider.dart';
+import '../../providers/theme_provider.dart';
 
 class ProfilePage extends StatefulWidget {
   final bool showAppBar;
@@ -14,6 +16,8 @@ class ProfilePage extends StatefulWidget {
 }
 
 class _ProfilePageState extends State<ProfilePage> {
+  final ImagePicker _picker = ImagePicker();
+
   void _showSnack(String msg, {bool isError = false}) {
     final c = AppColors.of(context);
     ScaffoldMessenger.of(context).showSnackBar(
@@ -67,61 +71,83 @@ class _ProfilePageState extends State<ProfilePage> {
     }
   }
 
-  Future<void> _editPhotoDialog(AuthProvider auth) async {
-    final ctrl = TextEditingController(text: auth.avatarUrl ?? '');
-    final action = await showDialog<String>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Edit Foto Profil'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            TextField(
-              controller: ctrl,
-              keyboardType: TextInputType.url,
-              decoration: const InputDecoration(
-                labelText: 'URL Foto Profil',
-                hintText: 'https://...',
-              ),
-            ),
-            const SizedBox(height: 8),
-            Text(
-              'Tempel tautan gambar publik atau kosongkan untuk memakai inisial nama.',
-              style: TextStyle(
-                fontSize: 12,
-                color: AppColors.of(ctx).textSecondary,
-              ),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, 'cancel'),
-            child: const Text('Batal'),
-          ),
-          if ((auth.avatarUrl ?? '').isNotEmpty)
-            TextButton(
-              onPressed: () => Navigator.pop(ctx, 'clear'),
-              child: const Text('Hapus Foto'),
-            ),
-          ElevatedButton(
-            onPressed: () => Navigator.pop(ctx, 'save'),
-            child: const Text('Simpan'),
-          ),
-        ],
-      ),
+  Future<void> _pickAndUploadPhoto(
+    AuthProvider auth,
+    ImageSource source,
+  ) async {
+    final picked = await _picker.pickImage(
+      source: source,
+      maxWidth: 800,
+      imageQuality: 85,
     );
+    if (picked == null || !mounted) return;
 
-    if (action == null || action == 'cancel' || !mounted) return;
-    final urlToSave = action == 'clear' ? '' : ctrl.text.trim();
-    final err = await auth.updateProfile(avatarUrl: urlToSave);
+    final bytes = await picked.readAsBytes();
+    final parts = picked.name.split('.');
+    final ext = parts.length > 1 ? parts.last : 'jpg';
+
+    final err = await auth.uploadAvatar(bytes, ext);
     if (!mounted) return;
     if (err != null) {
       _showSnack(err, isError: true);
     } else {
-      _showSnack('Foto profil berhasil diperbarui');
+      _showSnack('Foto profil berhasil diunggah');
     }
+  }
+
+  Future<void> _openPhotoOptions(AuthProvider auth) async {
+    final c = AppColors.of(context);
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: c.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 12),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ListTile(
+                leading: const Icon(Icons.photo_library_outlined),
+                title: const Text('Pilih dari Galeri'),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  _pickAndUploadPhoto(auth, ImageSource.gallery);
+                },
+              ),
+              ListTile(
+                leading: const Icon(Icons.camera_alt_outlined),
+                title: const Text('Ambil Foto Kamera'),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  _pickAndUploadPhoto(auth, ImageSource.camera);
+                },
+              ),
+              if ((auth.avatarUrl ?? '').isNotEmpty)
+                ListTile(
+                  leading: Icon(Icons.delete_outline, color: c.expense),
+                  title: Text(
+                    'Hapus Foto Profil',
+                    style: TextStyle(color: c.expense),
+                  ),
+                  onTap: () async {
+                    Navigator.pop(ctx);
+                    final err = await auth.updateProfile(avatarUrl: '');
+                    if (!mounted) return;
+                    if (err != null) {
+                      _showSnack(err, isError: true);
+                    } else {
+                      _showSnack('Foto profil dihapus');
+                    }
+                  },
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 
   Future<void> _confirmSwitchGoogle(AuthProvider auth) async {
@@ -199,6 +225,7 @@ class _ProfilePageState extends State<ProfilePage> {
   Widget build(BuildContext context) {
     final c = AppColors.of(context);
     final auth = context.watch<AuthProvider>();
+    final themeProvider = context.watch<ThemeProvider>();
     final email = auth.user?.email ?? '-';
     final avatar = auth.avatarUrl;
     final name = auth.displayName;
@@ -215,7 +242,7 @@ class _ProfilePageState extends State<ProfilePage> {
               child: Column(
                 children: [
                   CircleAvatar(
-                    radius: 40,
+                    radius: 42,
                     backgroundColor: c.brandSoft,
                     backgroundImage:
                         avatar != null ? NetworkImage(avatar) : null,
@@ -262,7 +289,7 @@ class _ProfilePageState extends State<ProfilePage> {
                         child: OutlinedButton.icon(
                           onPressed: auth.isLoading
                               ? null
-                              : () => _editPhotoDialog(auth),
+                              : () => _openPhotoOptions(auth),
                           icon: const Icon(Icons.photo_camera_outlined, size: 18),
                           label: const Text('Edit Foto'),
                         ),
@@ -277,6 +304,36 @@ class _ProfilePageState extends State<ProfilePage> {
           Card(
             child: Column(
               children: [
+                SwitchListTile(
+                  secondary: Container(
+                    width: 40,
+                    height: 40,
+                    decoration: BoxDecoration(
+                      color: c.brandSoft,
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Icon(
+                      themeProvider.isDark
+                          ? Icons.dark_mode_outlined
+                          : Icons.light_mode_outlined,
+                      color: c.brand,
+                    ),
+                  ),
+                  title: Text(
+                    'Ganti Tema',
+                    style: TextStyle(
+                      fontWeight: FontWeight.w700,
+                      color: c.textPrimary,
+                    ),
+                  ),
+                  subtitle: Text(
+                    themeProvider.isDark ? 'Mode Gelap Aktif' : 'Mode Terang Aktif',
+                    style: TextStyle(fontSize: 12, color: c.textSecondary),
+                  ),
+                  value: themeProvider.isDark,
+                  onChanged: (_) => themeProvider.toggleTheme(),
+                ),
+                Divider(color: c.border),
                 ListTile(
                   leading: Container(
                     width: 40,

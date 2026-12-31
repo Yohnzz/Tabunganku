@@ -59,6 +59,14 @@ CREATE TABLE IF NOT EXISTS public.templates (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+-- 6. Tabel Profil Kustom (prioritas di atas metadata Google OAuth)
+CREATE TABLE IF NOT EXISTS public.profiles (
+  user_id UUID PRIMARY KEY REFERENCES auth.users(id) ON DELETE CASCADE,
+  custom_name TEXT,
+  custom_avatar_url TEXT,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
 -- ============================================================
 -- Row Level Security (RLS)
 -- ============================================================
@@ -67,8 +75,15 @@ ALTER TABLE public.tabungans ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.histories ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.list_pembelians ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.templates ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.profiles ENABLE ROW LEVEL SECURITY;
 
 -- Policies: user hanya bisa akses datanya sendiri (idempoten)
+DROP POLICY IF EXISTS "Users manage own profiles" ON public.profiles;
+CREATE POLICY "Users manage own profiles"
+  ON public.profiles
+  FOR ALL
+  USING (auth.uid() = user_id)
+  WITH CHECK (auth.uid() = user_id);
 DROP POLICY IF EXISTS "Users manage own penyimpanan" ON public.keterangan_penyimpanan;
 CREATE POLICY "Users manage own penyimpanan"
   ON public.keterangan_penyimpanan
@@ -110,11 +125,61 @@ CREATE INDEX IF NOT EXISTS idx_histories_user_created ON public.histories(user_i
 CREATE INDEX IF NOT EXISTS idx_pembelians_user_prioritas ON public.list_pembelians(user_id, prioritas ASC);
 CREATE INDEX IF NOT EXISTS idx_penyimpanan_user_urutan ON public.keterangan_penyimpanan(user_id, urutan ASC);
 
+-- Bersihkan duplikat lokasi penyimpanan jika sudah terlanjur ada, lalu cegah duplikat di level DB
+DELETE FROM public.keterangan_penyimpanan a
+USING public.keterangan_penyimpanan b
+WHERE a.id > b.id
+  AND a.user_id = b.user_id
+  AND LOWER(a.nama_penyimpanan) = LOWER(b.nama_penyimpanan);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_penyimpanan_user_nama_unique
+  ON public.keterangan_penyimpanan(user_id, LOWER(nama_penyimpanan));
+
+-- ============================================================
+-- RPC: Cek apakah akun baru sudah memiliki data & total saldonya
+-- ============================================================
+CREATE OR REPLACE FUNCTION public.check_current_user_summary()
+RETURNS TABLE(has_data BOOLEAN, total_saldo BIGINT)
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_uid UUID := auth.uid();
+  v_count BIGINT := 0;
+  v_simpan BIGINT := 0;
+  v_ambil BIGINT := 0;
+BEGIN
+  IF v_uid IS NULL THEN
+    RAISE EXCEPTION 'Not authenticated';
+  END IF;
+
+  SELECT
+    (SELECT COUNT(*) FROM public.tabungans WHERE user_id = v_uid) +
+    (SELECT COUNT(*) FROM public.histories WHERE user_id = v_uid) +
+    (SELECT COUNT(*) FROM public.list_pembelians WHERE user_id = v_uid) +
+    (SELECT COUNT(*) FROM public.templates WHERE user_id = v_uid)
+  INTO v_count;
+
+  SELECT COALESCE(SUM(jumlah), 0) INTO v_simpan
+  FROM public.tabungans WHERE user_id = v_uid AND type = 'simpan';
+
+  SELECT COALESCE(SUM(jumlah), 0) INTO v_ambil
+  FROM public.tabungans WHERE user_id = v_uid AND type = 'ambil';
+
+  RETURN QUERY SELECT (v_count > 0), (v_simpan - v_ambil);
+END;
+$$;
+
 -- ============================================================
 -- RPC: Pindahkan seluruh data user lama ke user Google baru
--- Dipanggil saat user melakukan "Ganti Email Google" di Profile
+-- Jika p_overwrite = TRUE, data akun baru dihapus & diganti data akun lama
 -- ============================================================
-CREATE OR REPLACE FUNCTION public.migrate_user_data(p_old_user_id UUID)
+DROP FUNCTION IF EXISTS public.migrate_user_data(UUID);
+CREATE OR REPLACE FUNCTION public.migrate_user_data(
+  p_old_user_id UUID,
+  p_overwrite BOOLEAN DEFAULT TRUE
+)
 RETURNS VOID
 LANGUAGE plpgsql
 SECURITY DEFINER
@@ -131,8 +196,14 @@ BEGIN
     RETURN;
   END IF;
 
-  -- Hapus lokasi penyimpanan default milik akun baru jika akun lama sudah punya data
-  IF EXISTS (SELECT 1 FROM public.keterangan_penyimpanan WHERE user_id = p_old_user_id) THEN
+  IF p_overwrite THEN
+    DELETE FROM public.tabungans WHERE user_id = v_new_user_id;
+    DELETE FROM public.histories WHERE user_id = v_new_user_id;
+    DELETE FROM public.list_pembelians WHERE user_id = v_new_user_id;
+    DELETE FROM public.templates WHERE user_id = v_new_user_id;
+    DELETE FROM public.keterangan_penyimpanan WHERE user_id = v_new_user_id;
+    DELETE FROM public.profiles WHERE user_id = v_new_user_id;
+  ELSIF EXISTS (SELECT 1 FROM public.keterangan_penyimpanan WHERE user_id = p_old_user_id) THEN
     DELETE FROM public.keterangan_penyimpanan WHERE user_id = v_new_user_id;
   END IF;
 
@@ -141,5 +212,45 @@ BEGIN
   UPDATE public.histories SET user_id = v_new_user_id WHERE user_id = p_old_user_id;
   UPDATE public.list_pembelians SET user_id = v_new_user_id WHERE user_id = p_old_user_id;
   UPDATE public.templates SET user_id = v_new_user_id WHERE user_id = p_old_user_id;
+  UPDATE public.profiles SET user_id = v_new_user_id WHERE user_id = p_old_user_id;
 END;
 $$;
+
+-- ============================================================
+-- Storage Bucket: avatars (Foto Profil User)
+-- ============================================================
+INSERT INTO storage.buckets (id, name, public)
+VALUES ('avatars', 'avatars', true)
+ON CONFLICT (id) DO NOTHING;
+
+DROP POLICY IF EXISTS "Avatar images are publicly accessible" ON storage.objects;
+CREATE POLICY "Avatar images are publicly accessible"
+  ON storage.objects FOR SELECT
+  USING (bucket_id = 'avatars');
+
+DROP POLICY IF EXISTS "Users can upload own avatar" ON storage.objects;
+CREATE POLICY "Users can upload own avatar"
+  ON storage.objects FOR INSERT
+  TO authenticated
+  WITH CHECK (
+    bucket_id = 'avatars'
+    AND (storage.foldername(name))[1] = auth.uid()::text
+  );
+
+DROP POLICY IF EXISTS "Users can update own avatar" ON storage.objects;
+CREATE POLICY "Users can update own avatar"
+  ON storage.objects FOR UPDATE
+  TO authenticated
+  USING (
+    bucket_id = 'avatars'
+    AND (storage.foldername(name))[1] = auth.uid()::text
+  );
+
+DROP POLICY IF EXISTS "Users can delete own avatar" ON storage.objects;
+CREATE POLICY "Users can delete own avatar"
+  ON storage.objects FOR DELETE
+  TO authenticated
+  USING (
+    bucket_id = 'avatars'
+    AND (storage.foldername(name))[1] = auth.uid()::text
+  );

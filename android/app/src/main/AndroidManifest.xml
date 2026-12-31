@@ -1,7 +1,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-<uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.INTERNET" />
     <application
-        android:label="tabunganku"
+        android:label="TabunganKu"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher">
         <activity
@@ -38,16 +38,6 @@
             <meta-data android:name="android.appwidget.provider"
                 android:resource="@xml/balance_widget_info" />
         </receiver>
-
-        <service
-            android:name=".GoPayNotificationListenerService"
-            android:label="TabunganKu GoPay Listener"
-            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE"
-            android:exported="true">
-            <intent-filter>
-                <action android:name="android.service.notification.NotificationListenerService" />
-            </intent-filter>
-        </service>
 
         <meta-data
             android:name="flutterEmbedding"

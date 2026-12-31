@@ -1,6 +1,9 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
-import '../../core/theme/app_theme.dart';
+import '../../providers/auth_provider.dart';
+import '../../services/api_service.dart';
 import '../../views/pages/main_shell_page.dart';
 import '../auth/login_page.dart';
 
@@ -11,75 +14,145 @@ class SplashPage extends StatefulWidget {
   State<SplashPage> createState() => _SplashPageState();
 }
 
-class _SplashPageState extends State<SplashPage> {
+class _SplashPageState extends State<SplashPage>
+    with SingleTickerProviderStateMixin {
+  static const String _brandText = 'TabunganKu';
+
+  late final AnimationController _fadeController;
+  late final Animation<double> _fadeAnim;
+  Timer? _typingTimer;
+  int _visibleChars = 0;
+  String _statusText = 'Memuat data...';
+
   @override
   void initState() {
     super.initState();
-    _redirect();
+    _fadeController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 450),
+      value: 1.0,
+    );
+    _fadeAnim = CurvedAnimation(
+      parent: _fadeController,
+      curve: Curves.easeOut,
+    );
+
+    _startTypingAndLoad();
   }
 
-  Future<void> _redirect() async {
-    await Future.delayed(const Duration(milliseconds: 900));
+  Future<void> _startTypingAndLoad() async {
+    _typingTimer = Timer.periodic(const Duration(milliseconds: 90), (timer) {
+      if (!mounted) {
+        timer.cancel();
+        return;
+      }
+      if (_visibleChars < _brandText.length) {
+        setState(() => _visibleChars++);
+      } else {
+        timer.cancel();
+      }
+    });
+
+    final minAnimationWait = Future<void>.delayed(
+      Duration(milliseconds: (_brandText.length * 90) + 450),
+    );
+    final preloadTask = _preloadAppData();
+
+    await Future.wait([minAnimationWait, preloadTask]);
+    if (!mounted) return;
+
+    await _fadeController.reverse();
     if (!mounted) return;
 
     final session = Supabase.instance.client.auth.currentSession;
     Navigator.pushReplacement(
       context,
-      MaterialPageRoute(
-        builder: (_) =>
+      PageRouteBuilder(
+        transitionDuration: const Duration(milliseconds: 250),
+        pageBuilder: (_, _, _) =>
             session != null ? const MainShellPage() : const LoginPage(),
+        transitionsBuilder: (_, anim, _, child) =>
+            FadeTransition(opacity: anim, child: child),
       ),
     );
   }
 
+  Future<void> _preloadAppData() async {
+    final session = Supabase.instance.client.auth.currentSession;
+    if (session == null) {
+      if (mounted) setState(() => _statusText = 'Menyiapkan halaman masuk...');
+      return;
+    }
+
+    try {
+      final auth = context.read<AuthProvider>();
+      final api = ApiService();
+      await Future.wait([
+        auth.loadCustomProfile(),
+        api.getTabunganData(),
+        api.getPenyimpananSettings(),
+        api.getPembelianList(),
+        api.getHistories(),
+      ]);
+      if (mounted) setState(() => _statusText = 'Data siap');
+    } catch (_) {
+      // Tetap lanjut masuk agar error view di masing-masing tab menangani retry
+    }
+  }
+
+  @override
+  void dispose() {
+    _typingTimer?.cancel();
+    _fadeController.dispose();
+    super.dispose();
+  }
+
   @override
   Widget build(BuildContext context) {
-    final c = AppColors.of(context);
+    const brandGreen = Color(0xFF0F5132);
+    final typedText = _brandText.substring(0, _visibleChars);
 
     return Scaffold(
-      backgroundColor: c.background,
+      backgroundColor: brandGreen,
       body: Center(
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Container(
-              width: 64,
-              height: 64,
-              decoration: BoxDecoration(
-                color: c.brand,
-                borderRadius: BorderRadius.circular(16),
+        child: FadeTransition(
+          opacity: _fadeAnim,
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  Text(
+                    typedText,
+                    style: const TextStyle(
+                      fontSize: 34,
+                      fontWeight: FontWeight.w800,
+                      color: Colors.white,
+                      letterSpacing: -0.6,
+                    ),
+                  ),
+                  if (_visibleChars < _brandText.length)
+                    Container(
+                      width: 3,
+                      height: 32,
+                      margin: const EdgeInsets.only(left: 4),
+                      color: Colors.white,
+                    ),
+                ],
               ),
-              child: Icon(
-                Icons.account_balance_wallet_outlined,
-                size: 32,
-                color: c.onBrand,
+              const SizedBox(height: 16),
+              Text(
+                _statusText,
+                style: const TextStyle(
+                  color: Colors.white70,
+                  fontSize: 13,
+                  fontWeight: FontWeight.w500,
+                ),
               ),
-            ),
-            const SizedBox(height: 18),
-            Text(
-              'TabunganKu',
-              style: TextStyle(
-                fontSize: 26,
-                fontWeight: FontWeight.w800,
-                color: c.textPrimary,
-                letterSpacing: -0.5,
-              ),
-            ),
-            const SizedBox(height: 20),
-            SizedBox(
-              width: 140,
-              child: LinearProgressIndicator(
-                minHeight: 3,
-                backgroundColor: c.surfaceSubtle,
-                valueColor: AlwaysStoppedAnimation<Color>(c.brand),
-              ),
-            ),
-            const SizedBox(height: 10),
-            Text(
-              'Memeriksa sesi akun...',
-              style: TextStyle(color: c.textSecondary, fontSize: 13),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );

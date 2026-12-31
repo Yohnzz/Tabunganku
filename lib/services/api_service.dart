@@ -9,10 +9,23 @@ class ApiService {
   final SupabaseClient _supabase = Supabase.instance.client;
 
   String get _userId => _supabase.auth.currentUser!.id;
+  static Future<List<PenyimpananModel>>? _penyimpananInFlight;
 
   // --- KETERANGAN PENYIMPANAN ---
 
   Future<List<PenyimpananModel>> getPenyimpananSettings() async {
+    if (_penyimpananInFlight != null) {
+      return _penyimpananInFlight!;
+    }
+    _penyimpananInFlight = _fetchOrInitPenyimpanan();
+    try {
+      return await _penyimpananInFlight!;
+    } finally {
+      _penyimpananInFlight = null;
+    }
+  }
+
+  Future<List<PenyimpananModel>> _fetchOrInitPenyimpanan() async {
     final response = await _supabase
         .from('keterangan_penyimpanan')
         .select()
@@ -37,12 +50,17 @@ class ApiService {
   }
 
   Future<void> _initializeDefaultPenyimpanan() async {
-    final defaults = [
-      {'user_id': _userId, 'nama_penyimpanan': 'Dompet', 'urutan': 1},
-      {'user_id': _userId, 'nama_penyimpanan': 'Celengan', 'urutan': 2},
-      {'user_id': _userId, 'nama_penyimpanan': 'Tabungan', 'urutan': 3},
-    ];
-    await _supabase.from('keterangan_penyimpanan').insert(defaults);
+    final check = await _supabase
+        .from('keterangan_penyimpanan')
+        .select('id')
+        .limit(1);
+    if ((check as List).isNotEmpty) return;
+
+    await _supabase.from('keterangan_penyimpanan').insert({
+      'user_id': _userId,
+      'nama_penyimpanan': 'Dompet',
+      'urutan': 1,
+    });
   }
 
   Future<void> ensureStorageExists(String nama, {String? deskripsi}) async {

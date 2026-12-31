@@ -518,7 +518,15 @@ class _TabunganTabPageState extends State<TabunganTabPage> {
     }
 
     final data = _data!;
-    final filtered = data.transaksi.where((t) {
+    final now = DateTime.now();
+    final todayTransactions = data.transaksi.where((t) {
+      final local = t.createdAt.toLocal();
+      return local.year == now.year &&
+          local.month == now.month &&
+          local.day == now.day;
+    }).toList();
+
+    final filtered = todayTransactions.where((t) {
       final matchLokasi = _selectedLokasiFilter == 'Semua' ||
           t.lokasi.toLowerCase() == _selectedLokasiFilter.toLowerCase();
       final q = _searchQuery.trim().toLowerCase();
@@ -726,7 +734,7 @@ class _TabunganTabPageState extends State<TabunganTabPage> {
           ),
           const SizedBox(height: 16),
           Text(
-            'Daftar Transaksi (${filtered.length})',
+            'Transaksi Hari Ini (${filtered.length})',
             style: TextStyle(
               fontSize: 14,
               fontWeight: FontWeight.w700,
@@ -737,15 +745,15 @@ class _TabunganTabPageState extends State<TabunganTabPage> {
           if (filtered.isEmpty)
             AppEmptyView(
               icon: Icons.receipt_long_outlined,
-              title: data.transaksi.isEmpty
-                  ? 'Belum Ada Transaksi'
+              title: todayTransactions.isEmpty
+                  ? 'Belum Ada Transaksi Hari Ini'
                   : 'Tidak Ada Hasil',
-              description: data.transaksi.isEmpty
-                  ? 'Catat simpanan pertama Anda untuk mulai melihat saldo.'
+              description: todayTransactions.isEmpty
+                  ? 'Transaksi hari ini akan tampil di sini. Transaksi sebelumnya bisa dilihat di tab Riwayat.'
                   : 'Ubah filter lokasi atau kata kunci pencarian.',
               actionLabel:
-                  data.transaksi.isEmpty ? 'Catat Transaksi Pertama' : null,
-              onAction: data.transaksi.isEmpty
+                  todayTransactions.isEmpty ? 'Catat Transaksi Hari Ini' : null,
+              onAction: todayTransactions.isEmpty
                   ? () => _openTransactionSheet(initialType: 'simpan')
                   : null,
             )
